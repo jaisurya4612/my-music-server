@@ -1,4 +1,5 @@
 import sqlite3 from 'sqlite3';
+import bcrypt from 'bcryptjs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -150,12 +151,41 @@ export const initDB = async () => {
       volume REAL,
       playback_rate REAL,
       queue_songs TEXT,
+      shuffle INTEGER DEFAULT 0,
+      repeat_mode TEXT DEFAULT 'off',
       FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
       FOREIGN KEY (current_song_id) REFERENCES songs (id) ON DELETE SET NULL
     )
   `);
 
+  // Schema migrations for existing databases
+  try {
+    await dbRun('ALTER TABLE playback_states ADD COLUMN shuffle INTEGER DEFAULT 0');
+  } catch (e) {
+    // Column may already exist
+  }
+
+  try {
+    await dbRun('ALTER TABLE playback_states ADD COLUMN repeat_mode TEXT DEFAULT "off"');
+  } catch (e) {
+    // Column may already exist
+  }
+
+  const userCount = await dbGet('SELECT COUNT(*) as count FROM users');
+  if (!userCount || Number(userCount.count) === 0) {
+    const defaultUsername = process.env.DEFAULT_USERNAME || 'demo';
+    const defaultPassword = process.env.DEFAULT_PASSWORD || 'demo123';
+    const passwordHash = await bcrypt.hash(defaultPassword, 10);
+    const result = await dbRun(
+      'INSERT INTO users (username, password_hash) VALUES (?, ?)',
+      [defaultUsername, passwordHash]
+    );
+    await dbRun('INSERT INTO playlists (user_id, name) VALUES (?, ?)', [result.id, 'My Favorites']);
+    console.log(`Created default user: ${defaultUsername}`);
+  }
+
   console.log('Database initialization completed.');
 };
 
 export default db;
+

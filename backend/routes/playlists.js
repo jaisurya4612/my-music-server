@@ -18,6 +18,20 @@ router.get('/', authenticateToken, async (req, res) => {
       ORDER BY p.name ASC
     `, [userId]);
 
+    for (let playlist of playlists) {
+      if (playlist.track_count > 0) {
+        const topSongs = await dbAll(`
+          SELECT song_id FROM playlist_songs 
+          WHERE playlist_id = ? 
+          ORDER BY position ASC 
+          LIMIT 4
+        `, [playlist.id]);
+        playlist.preview_song_ids = topSongs.map(s => s.song_id);
+      } else {
+        playlist.preview_song_ids = [];
+      }
+    }
+
     res.json(playlists);
   } catch (err) {
     console.error('Failed to get playlists:', err);

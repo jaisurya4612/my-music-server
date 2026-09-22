@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
-  Play, Pause, SkipForward, SkipBack, Shuffle, Repeat, Volume2, VolumeX, 
-  ListMusic, Sliders, Mic2, Heart 
+  Play, Pause, SkipForward, SkipBack, Shuffle, Repeat, Repeat1, Volume2, VolumeX, 
+  ListMusic, Sliders, Mic2, Heart, Sparkles 
 } from 'lucide-react';
 import { usePlayback } from '../context/PlaybackContext.jsx';
 
@@ -11,7 +11,8 @@ export const PlayerBar = ({
   toggleLyrics, 
   showQueue, 
   showEqualizer, 
-  showLyrics 
+  showLyrics,
+  onMobileExpand 
 }) => {
   const {
     currentSong,
@@ -23,6 +24,8 @@ export const PlayerBar = ({
     playbackRate,
     repeat,
     shuffle,
+    isReverbActive,
+    isBassBoostActive,
     togglePlay,
     seek,
     changeVolume,
@@ -32,10 +35,25 @@ export const PlayerBar = ({
     prevSong,
     toggleFavorite,
     toggleShuffle,
-    toggleRepeat
+    toggleRepeat,
+    applyPreset
   } = usePlayback();
 
   const [localFavorite, setLocalFavorite] = useState(false);
+  const [showFxMenu, setShowFxMenu] = useState(false);
+  const fxMenuRef = useRef(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (fxMenuRef.current && !fxMenuRef.current.contains(event.target)) {
+        setShowFxMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, []);
 
   // Sync favorite state
   React.useEffect(() => {
@@ -69,6 +87,9 @@ export const PlayerBar = ({
 
   return (
     <div className="player-bar">
+      {/* Mobile tap overlay to expand Now Playing */}
+      <div className="mobile-player-tap" onClick={onMobileExpand} />
+
       {/* Left: Song Metadata */}
       <div className="player-left">
         {currentSong ? (
@@ -103,6 +124,16 @@ export const PlayerBar = ({
         )}
       </div>
 
+      {/* Mobile-only play/pause + next controls (visible only on small screens) */}
+      <div className="mobile-mini-controls">
+        <button className="control-btn control-btn-play" onClick={togglePlay} title={isPlaying ? 'Pause' : 'Play'}>
+          {isPlaying ? <Pause size={18} fill="black" /> : <Play size={18} fill="black" style={{ marginLeft: '2px' }} />}
+        </button>
+        <button className="control-btn" onClick={nextSong} title="Next">
+          <SkipForward size={20} fill="currentColor" />
+        </button>
+      </div>
+
       {/* Center: Playback Controls & Seek Bar */}
       <div className="player-center">
         <div className="player-controls">
@@ -129,9 +160,9 @@ export const PlayerBar = ({
           <button 
             className={`control-btn ${repeat !== 'off' ? 'active' : ''}`} 
             onClick={toggleRepeat}
-            title={`Repeat (${repeat})`}
+            title={repeat === 'track' ? 'Repeat current song (Track)' : repeat === 'context' ? 'Repeat playlist (Context)' : 'Repeat off'}
           >
-            <Repeat size={16} />
+            {repeat === 'track' ? <Repeat1 size={16} /> : <Repeat size={16} />}
           </button>
         </div>
 
@@ -178,6 +209,78 @@ export const PlayerBar = ({
             className="speed-slider"
             title="Speed Control Slider"
           />
+        </div>
+
+        <div className="fx-menu-container" ref={fxMenuRef}>
+          <button 
+            className={`icon-btn fx-trigger-btn ${showFxMenu || isReverbActive || isBassBoostActive ? 'active' : ''}`} 
+            onClick={() => setShowFxMenu(!showFxMenu)}
+            title="Audio Effects Preset"
+          >
+            <Sparkles size={18} />
+          </button>
+          
+          {showFxMenu && (
+            <div className="fx-branch-panel">
+              <div className="fx-panel-header">Audio Effects</div>
+              <div className="fx-panel-options">
+                <button 
+                  className={`fx-option-btn ${playbackRate === 1.0 && !isReverbActive && !isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('normal'); setShowFxMenu(false); }}
+                >
+                  Normal
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 0.8 && !isReverbActive && !isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('slowed'); setShowFxMenu(false); }}
+                >
+                  Slowed (0.8x)
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 0.7 && !isReverbActive && !isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('superslowed'); setShowFxMenu(false); }}
+                >
+                  Superslowed (0.7x)
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 1.25 && !isReverbActive && !isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('sped_up'); setShowFxMenu(false); }}
+                >
+                  Sped Up (1.25x)
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 1.5 && !isReverbActive && !isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('ultrasped'); setShowFxMenu(false); }}
+                >
+                  Ultrasped (1.5x)
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 1.0 && isReverbActive && !isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('reverb'); setShowFxMenu(false); }}
+                >
+                  Reverb
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 0.8 && isReverbActive && !isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('slowed_reverb'); setShowFxMenu(false); }}
+                >
+                  Slowed + Reverb
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 1.0 && !isReverbActive && isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('bass_boost'); setShowFxMenu(false); }}
+                >
+                  Bass Boost
+                </button>
+                <button 
+                  className={`fx-option-btn ${playbackRate === 0.8 && isReverbActive && isBassBoostActive ? 'active' : ''}`}
+                  onClick={() => { applyPreset('slowed_reverb_bass'); setShowFxMenu(false); }}
+                >
+                  Slowed + Reverb + Bass
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <button 

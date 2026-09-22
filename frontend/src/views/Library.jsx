@@ -12,6 +12,8 @@ export const Library = ({ setActiveView, setSelectedPlaylistId }) => {
   const [songs, setSongs] = useState([]);
   const [playlists, setPlaylists] = useState([]);
   const [filters, setFilters] = useState({ artists: [], albums: [], genres: [] });
+  const [error, setError] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
   
   // Library filters
   const [librarySearch, setLibrarySearch] = useState('');
@@ -21,8 +23,10 @@ export const Library = ({ setActiveView, setSelectedPlaylistId }) => {
 
   const fetchSongs = async () => {
     if (!token) return;
+    setError('');
+    setIsLoading(true);
     try {
-      let url = `/api/library/songs?sort=${sortBy}&favoritesOnly=${showFavoritesOnly}`;
+      let url = `/api/library/songs?sort=${sortBy}&favoritesOnly=${showFavoritesOnly}&limit=10000`;
       if (librarySearch) {
         url += `&search=${encodeURIComponent(librarySearch)}`;
       }
@@ -32,14 +36,22 @@ export const Library = ({ setActiveView, setSelectedPlaylistId }) => {
       if (res.ok) {
         const data = await res.json();
         setSongs(data);
+      } else {
+        setSongs([]);
+        setError(`Failed to load songs (${res.status} ${res.statusText}).`);
       }
     } catch (err) {
       console.error('Failed to fetch library songs:', err);
+      setSongs([]);
+      setError('Failed to load library songs. Check your connection or server status.');
+    } finally {
+      setIsLoading(false);
     }
   };
 
   const fetchPlaylists = async () => {
     if (!token) return;
+    setError('');
     try {
       const res = await fetch('/api/playlists', {
         headers: { 'Authorization': `Bearer ${token}` }
@@ -47,9 +59,12 @@ export const Library = ({ setActiveView, setSelectedPlaylistId }) => {
       if (res.ok) {
         const data = await res.json();
         setPlaylists(data);
+      } else {
+        setError(`Failed to load playlists (${res.status} ${res.statusText}).`);
       }
     } catch (err) {
       console.error('Failed to fetch library playlists:', err);
+      setError('Failed to load playlists. Check your connection or server status.');
     }
   };
 
@@ -62,9 +77,12 @@ export const Library = ({ setActiveView, setSelectedPlaylistId }) => {
       if (res.ok) {
         const data = await res.json();
         setFilters(data);
+      } else {
+        setError(`Failed to load filters (${res.status} ${res.statusText}).`);
       }
     } catch (e) {
       console.warn('Failed to load filter dimensions:', e);
+      setError('Failed to load library filters.');
     }
   };
 
@@ -155,6 +173,75 @@ export const Library = ({ setActiveView, setSelectedPlaylistId }) => {
           ))}
         </div>
       </div>
+
+      {error && (
+        <div style={{
+          marginBottom: '16px',
+          padding: '14px 18px',
+          borderRadius: '10px',
+          backgroundColor: '#421111',
+          color: '#ffb3b3',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '14px',
+          border: '1px solid #7a2727'
+        }}>
+          <div style={{ fontSize: '13px', lineHeight: '1.5' }}>
+            {error}
+          </div>
+          <button
+            onClick={() => {
+              if (activeTab === 'Songs') {
+                fetchSongs();
+              } else if (activeTab === 'Playlists') {
+                fetchPlaylists();
+              } else {
+                fetchSongs();
+                fetchPlaylists();
+              }
+            }}
+            style={{
+              backgroundColor: 'var(--color-primary)',
+              color: 'black',
+              border: 'none',
+              borderRadius: '999px',
+              padding: '8px 16px',
+              cursor: 'pointer',
+              fontWeight: 700,
+              fontSize: '13px'
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!token && (
+        <div style={{
+          marginBottom: '16px',
+          padding: '14px 18px',
+          borderRadius: '10px',
+          backgroundColor: '#222',
+          color: '#ddd',
+          border: '1px solid #444'
+        }}>
+          Please log in to view your music library.
+        </div>
+      )}
+
+      {isLoading && (
+        <div style={{
+          marginBottom: '16px',
+          padding: '14px 18px',
+          borderRadius: '10px',
+          backgroundColor: '#181818',
+          color: '#ccc',
+          border: '1px solid #333'
+        }}>
+          Loading your library...
+        </div>
+      )}
 
       {/* Action Filters Panel for Songs view */}
       {activeTab === 'Songs' && (

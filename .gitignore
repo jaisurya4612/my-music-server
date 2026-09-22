@@ -28,5 +28,8 @@ desktop.ini
 *.log
 npm-debug.log*
 
+# Edge PWA profile
+.edge_pwa_profile/
+
 # Lock files (optional — remove these lines if you want to track them)
 # package-lock.json

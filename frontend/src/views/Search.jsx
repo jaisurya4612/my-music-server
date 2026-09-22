@@ -9,6 +9,7 @@ export const Search = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [results, setResults] = useState([]);
   const [activeChip, setActiveChip] = useState('All'); // 'All' | 'Songs' | 'Artists' | 'Albums' | 'Genres'
+  const [playAsPlaylist, setPlayAsPlaylist] = useState(false);
   
   const [playlists, setPlaylists] = useState([]);
   const [activeDropdown, setActiveDropdown] = useState(null); // songId of active playlist adder dropdown
@@ -16,7 +17,7 @@ export const Search = () => {
   const fetchResults = async () => {
     if (!token) return;
     try {
-      let url = `/api/library/songs?search=${encodeURIComponent(searchQuery)}`;
+      let url = `/api/library/songs?limit=10000&search=${encodeURIComponent(searchQuery)}`;
       const res = await fetch(url, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -160,27 +161,52 @@ export const Search = () => {
           />
         </div>
 
-        {/* Filter Chips */}
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '30px' }}>
-          {chips.map(chip => (
-            <button
-              key={chip}
-              onClick={() => setActiveChip(chip)}
-              style={{
-                backgroundColor: activeChip === chip ? 'white' : 'var(--bg-card)',
-                color: activeChip === chip ? 'black' : 'white',
-                border: 'none',
-                padding: '8px 16px',
-                borderRadius: '50px',
-                fontSize: '14px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                transition: 'background-color 0.2s, color 0.2s'
-              }}
-            >
-              {chip}
-            </button>
-          ))}
+        {/* Filter Chips & Play Mode Toggle */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '30px' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {chips.map(chip => (
+              <button
+                key={chip}
+                onClick={() => setActiveChip(chip)}
+                style={{
+                  backgroundColor: activeChip === chip ? 'white' : 'var(--bg-card)',
+                  color: activeChip === chip ? 'black' : 'white',
+                  border: 'none',
+                  padding: '8px 16px',
+                  borderRadius: '50px',
+                  fontSize: '14px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  transition: 'background-color 0.2s, color 0.2s'
+                }}
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          <label style={{ 
+            display: 'inline-flex', 
+            alignItems: 'center', 
+            gap: '8px', 
+            cursor: 'pointer', 
+            fontSize: '14px', 
+            fontWeight: 500,
+            color: 'var(--color-text-secondary)',
+            backgroundColor: 'var(--bg-card)',
+            padding: '6px 14px',
+            borderRadius: '20px',
+            border: '1px solid rgba(255,255,255,0.08)',
+            userSelect: 'none'
+          }}>
+            <input 
+              type="checkbox" 
+              checked={playAsPlaylist} 
+              onChange={(e) => setPlayAsPlaylist(e.target.checked)}
+              style={{ accentColor: 'var(--color-primary)', width: '16px', height: '16px', cursor: 'pointer' }}
+            />
+            Play as playlist
+          </label>
         </div>
 
         {/* Search Results Display */}
@@ -233,7 +259,7 @@ export const Search = () => {
                 </thead>
                 <tbody>
                   {filtered.map((song, idx) => (
-                    <tr key={song.id} onClick={() => playSong(song, filtered)}>
+                    <tr key={song.id} onClick={() => playSong(song, playAsPlaylist ? filtered : [song], { isPlaylist: playAsPlaylist, isRandomMode: !playAsPlaylist })}>
                       <td className="song-row-num">{idx + 1}</td>
                       <td>
                         <div className="song-row-title-cell">

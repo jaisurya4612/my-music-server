@@ -72,12 +72,9 @@ export const Sidebar = ({ activeView, setActiveView, selectedPlaylistId, setSele
 
   return (
     <div className="sidebar">
-      <div className="logo-container">
-        <svg width="32" height="32" viewBox="0 0 300 300" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="150" cy="150" r="130" fill="#1DB954"/>
-          <path d="M90 195 C90 175, 120 160, 140 160 L140 70 L220 85 L220 135 L170 125 L170 180 C170 200, 150 215, 130 215 C110 215, 90 200, 90 180 C90 160, 110 145, 130 145 C142 145, 150 150, 150 150" fill="black"/>
-        </svg>
-        <span className="logo-text">Music Server</span>
+      <div className="logo-container" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <img src="/favicon.svg" alt="Aurora Logo" width="32" height="32" style={{ borderRadius: '6px' }} />
+        <span className="logo-text">Aurora Music</span>
       </div>
 
       <nav className="nav-links">

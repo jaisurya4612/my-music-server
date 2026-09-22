@@ -1,335 +1,118 @@
-import React, { createContext, useState, useEffect, useRef, useCallback, useContext } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useContext } from 'react';
 import { useAuth } from './AuthContext.jsx';
+import AudioService from '../services/AudioService.js';
 
 const PlaybackContext = createContext(null);
 
 export const PlaybackProvider = ({ children }) => {
   const { token, user } = useAuth();
 
-  const audioRef = useRef(null);
-  if (!audioRef.current) {
-    audioRef.current = new Audio();
-  }
-  const audioContextRef = useRef(null);
-  const filtersRef = useRef([]);
-
-  // Use refs to hold latest state for use inside stable event listeners
-  const queueRef = useRef([]);
-  const queueIndexRef = useRef(-1);
-  const repeatRef = useRef('off');
-  const shuffleRef = useRef(false);
-  const currentSongRef = useRef(null);
-
-  // Player States
-  const [currentSong, setCurrentSong] = useState(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(0.8);
-  const [isMuted, setIsMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1.0);
-
-  // Queue & Playback logic
-  const [queue, setQueue] = useState([]);
-  const [queueIndex, setQueueIndex] = useState(-1);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeat, setRepeat] = useState('off');
-
-  // Equalizer states (5 bands: 60Hz, 230Hz, 910Hz, 4kHz, 14kHz)
-  const [eqGains, setEqGains] = useState([0, 0, 0, 0, 0]);
-  const [eqActive, setEqActive] = useState(false);
-
-  // Toast notifications
+  // Mirror the AudioService state inside React state
+  const [playerState, setPlayerState] = useState(AudioService.getState());
   const [toasts, setToasts] = useState([]);
-
-  // Keep refs in sync with state
-  useEffect(() => { queueRef.current = queue; }, [queue]);
-  useEffect(() => { queueIndexRef.current = queueIndex; }, [queueIndex]);
-  useEffect(() => { repeatRef.current = repeat; }, [repeat]);
-  useEffect(() => { shuffleRef.current = shuffle; }, [shuffle]);
-  useEffect(() => { currentSongRef.current = currentSong; }, [currentSong]);
 
   const addToast = useCallback((message) => {
     const id = Date.now();
-    setToasts(prev => [...prev, { id, message }]);
+    setToasts((prev) => [...prev, { id, message }]);
     setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
+      setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3000);
   }, []);
 
-  // playSong defined early so it can be used in handleSongEnded
-  const playSong = useCallback(async (song, newQueue = []) => {
-    // Lazy-init Web Audio equalizer
-    if (!audioContextRef.current) {
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        const ctx = new AudioCtx();
-        audioContextRef.current = ctx;
-        const frequencies = [60, 230, 910, 4000, 14000];
-        const filters = frequencies.map((freq, i) => {
-          const filter = ctx.createBiquadFilter();
-          filter.type = i === 0 ? 'lowshelf' : i === 4 ? 'highshelf' : 'peaking';
-          filter.frequency.value = freq;
-          filter.gain.value = 0;
-          return filter;
-        });
-        filtersRef.current = filters;
-        const src = ctx.createMediaElementSource(audioRef.current);
-        let node = src;
-        for (const f of filters) { node.connect(f); node = f; }
-        node.connect(ctx.destination);
-        setEqActive(true);
-      } catch (e) {
-        console.warn('Web Audio init failed:', e);
-      }
-    }
-
-    if (audioContextRef.current?.state === 'suspended') {
-      audioContextRef.current.resume();
-    }
-
-    let resolvedQueue = newQueue.length > 0 ? newQueue : queueRef.current;
-    let resolvedIdx = resolvedQueue.findIndex(s => s.id === song.id);
-
-    if (resolvedIdx === -1) {
-      resolvedQueue = [...resolvedQueue, song];
-      resolvedIdx = resolvedQueue.length - 1;
-    }
-
-    setQueue(resolvedQueue);
-    setQueueIndex(resolvedIdx);
-    setCurrentSong(song);
-    currentSongRef.current = song;
-
-    audioRef.current.src = `/api/library/songs/${song.id}/stream`;
-    audioRef.current.playbackRate = audioRef.current.playbackRate || 1.0;
-
-    try {
-      await audioRef.current.play();
-      setIsPlaying(true);
-
-      if (token) {
-        fetch(`/api/library/songs/${song.id}/history`, {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` }
-        }).catch(() => {});
-      }
-    } catch (err) {
-      console.error('Audio play error:', err);
-      addToast(`Error playing: ${song.title}`);
-    }
-  }, [token, addToast]);
-
-  // Stable song-ended handler using refs — no stale closure issues
-  const handleSongEnded = useCallback(() => {
-    const rep = repeatRef.current;
-    const q = queueRef.current;
-    const idx = queueIndexRef.current;
-    const shuf = shuffleRef.current;
-
-    if (rep === 'track') {
-      audioRef.current.currentTime = 0;
-      audioRef.current.play().catch(console.error);
-      return;
-    }
-
-    if (q.length === 0) return;
-
-    let nextIdx;
-    if (shuf) {
-      nextIdx = Math.floor(Math.random() * q.length);
-    } else {
-      nextIdx = idx + 1;
-    }
-
-    // Always loop back to the start when we reach the end of the queue
-    if (nextIdx >= q.length) {
-      nextIdx = 0;
-    }
-
-    if (q[nextIdx]) {
-      playSong(q[nextIdx], q);
-    }
-  }, [playSong]);
-
-  // Mount audio event listeners once — stable via refs/callbacks
+  // Sync token and user with AudioService for remote updates
   useEffect(() => {
-    const audio = audioRef.current;
-
-    const onTimeUpdate = () => setCurrentTime(audio.currentTime);
-    const onDurationChange = () => setDuration(audio.duration || 0);
-    const onEnded = () => handleSongEnded();
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('durationchange', onDurationChange);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('play', onPlay);
-    audio.addEventListener('pause', onPause);
-
-    return () => {
-      audio.removeEventListener('timeupdate', onTimeUpdate);
-      audio.removeEventListener('durationchange', onDurationChange);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('play', onPlay);
-      audio.removeEventListener('pause', onPause);
-    };
-  }, [handleSongEnded]);
-
-  // Load saved playback state on login
-  useEffect(() => {
-    if (!token || !user) {
-      audioRef.current.pause();
-      setCurrentSong(null);
-      setIsPlaying(false);
-      setQueue([]);
-      setQueueIndex(-1);
-      return;
+    AudioService.setAuth(token, user);
+    if (token && user) {
+      AudioService.loadPlaybackStateFromServer();
     }
-
-    const loadSavedState = async () => {
-      try {
-        const res = await fetch('/api/library/playback', {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!data) return;
-
-        const vol = data.volume ?? 0.8;
-        const rate = data.playback_rate ?? 1.0;
-        setVolume(vol);
-        audioRef.current.volume = vol;
-        setPlaybackRate(rate);
-        audioRef.current.playbackRate = rate;
-
-        if (data.queue_songs) {
-          const songIds = JSON.parse(data.queue_songs);
-          if (songIds?.length > 0) {
-            const songsRes = await fetch('/api/library/songs?limit=500', {
-              headers: { 'Authorization': `Bearer ${token}` }
-            });
-            if (songsRes.ok) {
-              const allSongs = await songsRes.json();
-              const loadedQueue = songIds.map(id => allSongs.find(s => s.id === id)).filter(Boolean);
-              if (loadedQueue.length > 0) {
-                setQueue(loadedQueue);
-                const idx = loadedQueue.findIndex(s => s.id === data.current_song_id);
-                const safeIdx = idx !== -1 ? idx : 0;
-                setQueueIndex(safeIdx);
-                setCurrentSong(loadedQueue[safeIdx]);
-                audioRef.current.src = `/api/library/songs/${loadedQueue[safeIdx].id}/stream`;
-                audioRef.current.currentTime = data.position || 0;
-              }
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load saved playback state:', err);
-      }
-    };
-
-    loadSavedState();
   }, [token, user]);
 
-  // Periodically persist playback state (every 15s)
+  // Subscribe to AudioService state changes
   useEffect(() => {
-    if (!token || !user || !currentSong) return;
-    const interval = setInterval(() => {
-      const songIds = queueRef.current.map(s => s.id);
-      fetch('/api/library/playback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-        body: JSON.stringify({
-          current_song_id: currentSongRef.current?.id,
-          position: audioRef.current.currentTime,
-          volume,
-          playback_rate: audioRef.current.playbackRate,
-          queue_songs: songIds
-        })
-      }).catch(() => {});
-    }, 15000);
-    return () => clearInterval(interval);
-  }, [token, user, currentSong, volume]);
+    const unsubscribe = AudioService.subscribe((state) => {
+      setPlayerState(state);
+    });
+    return unsubscribe;
+  }, []);
 
-  // --- Controls ---
+  // Subscribe to AudioService toast alerts
+  useEffect(() => {
+    const unsubscribe = AudioService.subscribeToToasts((msg) => {
+      addToast(msg);
+    });
+    return unsubscribe;
+  }, [addToast]);
+
+  // --- Proxied Commands ---
+  const playSong = useCallback((song, newQueue = []) => {
+    AudioService.playSong(song, newQueue);
+  }, []);
 
   const togglePlay = useCallback(() => {
-    if (!currentSongRef.current) return;
-    if (audioContextRef.current?.state === 'suspended') audioContextRef.current.resume();
-    if (audioRef.current.paused) {
-      audioRef.current.play().catch(console.error);
-    } else {
-      audioRef.current.pause();
-    }
+    AudioService.togglePlay();
   }, []);
 
   const seek = useCallback((time) => {
-    audioRef.current.currentTime = time;
-    setCurrentTime(time);
+    AudioService.seek(time);
   }, []);
 
   const changeVolume = useCallback((val) => {
-    const v = Math.max(0, Math.min(1, val));
-    setVolume(v);
-    setIsMuted(false);
-    audioRef.current.volume = v;
+    AudioService.changeVolume(val);
   }, []);
 
   const toggleMute = useCallback(() => {
-    setIsMuted(prev => {
-      const next = !prev;
-      audioRef.current.volume = next ? 0 : volume;
-      return next;
-    });
-  }, [volume]);
+    AudioService.toggleMute();
+  }, []);
 
   const changeSpeed = useCallback((rate) => {
-    const speed = Math.max(0.5, Math.min(2.0, parseFloat(rate.toFixed(2))));
-    setPlaybackRate(speed);
-    audioRef.current.playbackRate = speed;
+    AudioService.changeSpeed(rate);
   }, []);
 
   const addToQueue = useCallback((song) => {
-    setQueue(prev => {
-      if (prev.some(s => s.id === song.id)) {
-        addToast(`"${song.title}" is already in the queue.`);
-        return prev;
-      }
-      addToast(`Added "${song.title}" to queue.`);
-      return [...prev, song];
-    });
-  }, [addToast]);
+    AudioService.addToQueue(song);
+  }, []);
 
   const nextSong = useCallback(() => {
-    const q = queueRef.current;
-    const idx = queueIndexRef.current;
-    if (q.length === 0) return;
-
-    let nextIdx = shuffleRef.current
-      ? Math.floor(Math.random() * q.length)
-      : idx + 1;
-
-    // Always loop back to start
-    if (nextIdx >= q.length) nextIdx = 0;
-    if (q[nextIdx]) playSong(q[nextIdx], q);
-  }, [playSong]);
+    AudioService.nextSong();
+  }, []);
 
   const prevSong = useCallback(() => {
-    if (audioRef.current.currentTime > 3) { seek(0); return; }
-    const q = queueRef.current;
-    const idx = queueIndexRef.current;
-    if (q.length === 0) return;
+    AudioService.prevSong();
+  }, []);
 
-    let prevIdx = idx - 1;
-    if (prevIdx < 0) {
-      if (repeatRef.current === 'context') prevIdx = q.length - 1;
-      else { seek(0); return; }
-    }
-    if (q[prevIdx]) playSong(q[prevIdx], q);
-  }, [playSong, seek]);
+  const toggleShuffle = useCallback(() => {
+    AudioService.toggleShuffle();
+  }, []);
 
+  const toggleRepeat = useCallback(() => {
+    AudioService.toggleRepeat();
+  }, []);
+
+  const changeEqGain = useCallback((bandIdx, gainValue) => {
+    AudioService.changeEqGain(bandIdx, gainValue);
+  }, []);
+
+  const setReverb = useCallback((active) => {
+    AudioService.setReverb(active);
+  }, []);
+
+  const setBassBoost = useCallback((active) => {
+    AudioService.setBassBoost(active);
+  }, []);
+
+  const applyPreset = useCallback((preset) => {
+    AudioService.applyPreset(preset);
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    AudioService.clearQueue();
+  }, []);
+
+  const saveState = useCallback(() => {
+    AudioService._savePlaybackStateToServer();
+  }, []);
+
+  // Custom favorite handling with state propagation to AudioService
   const toggleFavorite = useCallback(async (songId) => {
     if (!token) return false;
     try {
@@ -339,8 +122,19 @@ export const PlaybackProvider = ({ children }) => {
       });
       if (res.ok) {
         const data = await res.json();
-        setCurrentSong(prev => prev?.id === songId ? { ...prev, is_favorite: data.isFavorite ? 1 : 0 } : prev);
-        setQueue(prev => prev.map(s => s.id === songId ? { ...s, is_favorite: data.isFavorite ? 1 : 0 } : s));
+        const isFavVal = data.isFavorite ? 1 : 0;
+
+        // Propagate updated favorites status to service properties
+        if (AudioService.currentSong && AudioService.currentSong.id === songId) {
+          AudioService.currentSong = { ...AudioService.currentSong, is_favorite: isFavVal };
+          AudioService._saveLocal('currentSong', AudioService.currentSong);
+        }
+        AudioService.queue = AudioService.queue.map((s) =>
+          s.id === songId ? { ...s, is_favorite: isFavVal } : s
+        );
+        AudioService._saveLocal('queue', AudioService.queue);
+        AudioService.notify();
+
         addToast(data.isFavorite ? 'Added to Favourites.' : 'Removed from Favourites.');
 
         // Also sync with the Favourites playlist
@@ -364,66 +158,65 @@ export const PlaybackProvider = ({ children }) => {
     return false;
   }, [token, addToast]);
 
-  const toggleShuffle = useCallback(() => {
-    setShuffle(prev => {
-      addToast(!prev ? 'Shuffle on.' : 'Shuffle off.');
-      return !prev;
-    });
-  }, [addToast]);
-
-  const toggleRepeat = useCallback(() => {
-    setRepeat(prev => {
-      const next = prev === 'off' ? 'context' : prev === 'context' ? 'track' : 'off';
-      addToast(next === 'context' ? 'Repeat queue on.' : next === 'track' ? 'Repeat track on.' : 'Repeat off.');
-      return next;
-    });
-  }, [addToast]);
-
-  const changeEqGain = useCallback((bandIdx, gainValue) => {
-    setEqGains(prev => {
-      const next = [...prev];
-      next[bandIdx] = gainValue;
-      return next;
-    });
-    if (filtersRef.current[bandIdx]) {
-      filtersRef.current[bandIdx].gain.value = gainValue;
-    }
+  const reorderQueue = useCallback((fromIndex, toIndex) => {
+    AudioService.reorderQueue(fromIndex, toIndex);
   }, []);
 
-  const clearQueue = useCallback(() => {
-    const cur = currentSongRef.current;
-    setQueue(cur ? [cur] : []);
-    setQueueIndex(cur ? 0 : -1);
-    addToast('Queue cleared.');
-  }, [addToast]);
+  const removeFromQueue = useCallback((index) => {
+    AudioService.removeFromQueue(index);
+  }, []);
 
-  const saveState = useCallback(() => {
-    if (!token || !currentSongRef.current) return;
-    const songIds = queueRef.current.map(s => s.id);
-    fetch('/api/library/playback', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-      body: JSON.stringify({
-        current_song_id: currentSongRef.current.id,
-        position: audioRef.current.currentTime,
-        volume,
-        playback_rate: audioRef.current.playbackRate,
-        queue_songs: songIds
-      })
-    }).catch(() => {});
-  }, [token, volume]);
+  const toggleStopRandom = useCallback(() => {
+    AudioService.toggleStopRandom();
+  }, []);
+
+  const getAudioIntensity = useCallback(() => {
+    return AudioService.getAudioIntensity();
+  }, []);
 
   return (
     <PlaybackContext.Provider value={{
-      currentSong, isPlaying, currentTime, duration,
-      volume, isMuted, playbackRate,
-      queue, queueIndex, shuffle, repeat,
-      eqGains, eqActive, toasts,
-      addToast, playSong, togglePlay, seek,
-      changeVolume, toggleMute, changeSpeed,
-      addToQueue, nextSong, prevSong,
-      toggleFavorite, toggleShuffle, toggleRepeat,
-      changeEqGain, clearQueue, saveState
+      currentSong: playerState.currentSong,
+      isPlaying: playerState.isPlaying,
+      currentTime: playerState.currentTime,
+      duration: playerState.duration,
+      volume: playerState.volume,
+      isMuted: playerState.isMuted,
+      playbackRate: playerState.playbackRate,
+      queue: playerState.queue,
+      queueIndex: playerState.queueIndex,
+      shuffle: playerState.shuffle,
+      repeat: playerState.repeat,
+      isRandomMode: playerState.isRandomMode,
+      stopRandom: playerState.stopRandom,
+      eqGains: playerState.eqGains,
+      eqActive: playerState.eqActive,
+      isReverbActive: playerState.isReverbActive,
+      isBassBoostActive: playerState.isBassBoostActive,
+      toasts,
+      addToast,
+      playSong,
+      togglePlay,
+      seek,
+      changeVolume,
+      toggleMute,
+      changeSpeed,
+      addToQueue,
+      reorderQueue,
+      removeFromQueue,
+      toggleStopRandom,
+      getAudioIntensity,
+      nextSong,
+      prevSong,
+      toggleFavorite,
+      toggleShuffle,
+      toggleRepeat,
+      changeEqGain,
+      clearQueue,
+      saveState,
+      setReverb,
+      setBassBoost,
+      applyPreset
     }}>
       {children}
     </PlaybackContext.Provider>

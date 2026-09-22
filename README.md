@@ -9,7 +9,7 @@ A premium, Spotify-inspired local music streaming, search, and download manager.
 Simply double-click the **`run.bat`** file in the project root directory.
 
 This script will:
-1. Launch the Backend API server on `http://localhost:5000`.
+1. Launch the Backend API server on `http://localhost:3001`.
 2. Launch the Frontend Dev server on `http://localhost:5173`.
 3. Auto-open your default web browser to the application page.
 

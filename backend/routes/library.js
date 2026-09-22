@@ -1,4 +1,5 @@
 import express from 'express';
+import os from 'os';
 import fs from 'fs';
 import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -14,7 +15,7 @@ const cacheCoversDir = resolve(__dirname, '../cache/covers');
 // Get all songs with filtering, searching, and sorting
 router.get('/songs', authenticateToken, async (req, res) => {
   const userId = req.user.id;
-  const { search, artist, album, genre, favoritesOnly, sort, limit = 100, offset = 0 } = req.query;
+  const { search, artist, album, genre, favoritesOnly, sort, limit = 10000, offset = 0 } = req.query;
 
   let query = `
     SELECT s.*, 
@@ -25,10 +26,59 @@ router.get('/songs', authenticateToken, async (req, res) => {
   `;
   const params = [userId];
 
+  // Helper for Levenshtein / fuzzy string distance
+  const isFuzzyMatch = (text, target) => {
+    if (!text || !target) return false;
+    const str1 = text.toLowerCase();
+    const str2 = target.toLowerCase();
+    if (str1.includes(str2) || str2.includes(str1)) return true;
+    
+    // Check word-by-word token overlap or 1-character typo tolerance
+    const tokens = str2.split(/\s+/).filter(Boolean);
+    const targetWords = str1.split(/\s+/).filter(Boolean);
+    
+    return tokens.every(token => {
+      if (token.length <= 2) return str1.includes(token);
+      return targetWords.some(word => {
+        if (word.includes(token) || token.includes(word)) return true;
+        // Check character distance for single-letter typos
+        if (Math.abs(word.length - token.length) > 2) return false;
+        let diffs = 0;
+        let i = 0, j = 0;
+        while (i < word.length && j < token.length) {
+          if (word[i] !== token[j]) {
+            diffs++;
+            if (word.length > token.length) i++;
+            else if (token.length > word.length) j++;
+            else { i++; j++; }
+          } else {
+            i++; j++;
+          }
+          if (diffs > 2) return false;
+        }
+        diffs += (word.length - i) + (token.length - j);
+        return diffs <= 2;
+      });
+    });
+  };
+
+  let isFuzzyFiltering = false;
   if (search) {
-    query += ` AND (s.title LIKE ? OR s.artist LIKE ? OR s.album LIKE ? OR s.genre LIKE ?)`;
-    const searchParam = `%${search}%`;
-    params.push(searchParam, searchParam, searchParam, searchParam);
+    const searchTrimmed = search.trim();
+    const searchTokens = searchTrimmed.split(/\s+/).filter(Boolean);
+    
+    if (searchTokens.length > 0) {
+      // First try token-based SQL matching
+      query += ` AND (`;
+      const tokenConditions = searchTokens.map(() => `(s.title LIKE ? OR s.artist LIKE ? OR s.album LIKE ? OR s.genre LIKE ?)`).join(' AND ');
+      query += tokenConditions + `)`;
+      
+      searchTokens.forEach(token => {
+        const searchParam = `%${token}%`;
+        params.push(searchParam, searchParam, searchParam, searchParam);
+      });
+      isFuzzyFiltering = true;
+    }
   }
 
   if (artist) {
@@ -68,7 +118,26 @@ router.get('/songs', authenticateToken, async (req, res) => {
   params.push(parseInt(limit, 10), parseInt(offset, 10));
 
   try {
-    const songs = await dbAll(query, params);
+    let songs = await dbAll(query, params);
+    
+    // Fuzzy fallback if exact/token SQL search returned no results
+    if (search && songs.length === 0) {
+      const allSongsQuery = `
+        SELECT s.*, 
+               CASE WHEN f.user_id IS NOT NULL THEN 1 ELSE 0 END as is_favorite
+        FROM songs s
+        LEFT JOIN favorites f ON f.song_id = s.id AND f.user_id = ?
+        ORDER BY ${orderBy}
+      `;
+      const allSongs = await dbAll(allSongsQuery, [userId]);
+      songs = allSongs.filter(s => 
+        isFuzzyMatch(s.title, search) || 
+        isFuzzyMatch(s.artist, search) || 
+        isFuzzyMatch(s.album, search) ||
+        isFuzzyMatch(s.genre, search)
+      ).slice(0, parseInt(limit, 10));
+    }
+    
     res.json(songs);
   } catch (err) {
     console.error('Failed to get songs:', err);
@@ -248,19 +317,30 @@ router.get('/playback', authenticateToken, async (req, res) => {
 // Save User Playback State
 router.post('/playback', authenticateToken, async (req, res) => {
   const userId = req.user.id;
-  const { current_song_id, position, volume, playback_rate, queue_songs } = req.body;
+  const { current_song_id, position, volume, playback_rate, queue_songs, shuffle, repeat_mode } = req.body;
 
   try {
     await dbRun(
-      `INSERT INTO playback_states (user_id, current_song_id, position, volume, playback_rate, queue_songs)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO playback_states (user_id, current_song_id, position, volume, playback_rate, queue_songs, shuffle, repeat_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
         current_song_id = excluded.current_song_id,
         position = excluded.position,
         volume = excluded.volume,
         playback_rate = excluded.playback_rate,
-        queue_songs = excluded.queue_songs`,
-      [userId, current_song_id, position, volume, playback_rate, JSON.stringify(queue_songs)]
+        queue_songs = excluded.queue_songs,
+        shuffle = excluded.shuffle,
+        repeat_mode = excluded.repeat_mode`,
+      [
+        userId,
+        current_song_id,
+        position,
+        volume,
+        playback_rate,
+        JSON.stringify(queue_songs),
+        shuffle ? 1 : 0,
+        repeat_mode || 'off'
+      ]
     );
     res.json({ message: 'Playback state saved successfully.' });
   } catch (err) {
@@ -381,6 +461,213 @@ router.get('/stats', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Failed to get stats data:', err);
     res.status(500).json({ error: 'Failed to retrieve stats analytics.' });
+  }
+});
+
+// Get server network information (IP addresses, hostname)
+router.get('/server-info', authenticateToken, async (req, res) => {
+  try {
+    const interfaces = os.networkInterfaces();
+    const ips = [];
+    for (const name of Object.keys(interfaces)) {
+      for (const iface of interfaces[name]) {
+        if (iface.family === 'IPv4' && !iface.internal) {
+          ips.push(iface.address);
+        }
+      }
+    }
+    res.json({
+      localIps: ips,
+      hostname: os.hostname(),
+      platform: os.platform()
+    });
+  } catch (err) {
+    console.error('Failed to get server info:', err);
+    res.status(500).json({ error: 'Failed to retrieve server info' });
+  }
+});
+
+// Get list of albums grouped by album & artist with track list and covers
+router.get('/albums', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  try {
+    const songs = await dbAll(`
+      SELECT s.*, 
+             CASE WHEN f.user_id IS NOT NULL THEN 1 ELSE 0 END as is_favorite
+      FROM songs s
+      LEFT JOIN favorites f ON f.song_id = s.id AND f.user_id = ?
+      ORDER BY s.album, s.id
+    `, [userId]);
+
+    const albumMap = {};
+    for (const song of songs) {
+      const albumName = song.album && song.album.trim() ? song.album.trim() : (song.title || 'Unknown Album');
+      const artistName = song.artist && song.artist.trim() ? song.artist.trim() : 'Unknown Artist';
+      const key = `${albumName}___${artistName}`;
+      
+      if (!albumMap[key]) {
+        albumMap[key] = {
+          id: `album_${song.id}`,
+          album: albumName,
+          artist: artistName,
+          coverSongId: song.id,
+          songs: []
+        };
+      }
+      albumMap[key].songs.push(song);
+    }
+
+    const albums = Object.values(albumMap);
+    res.json(albums);
+  } catch (err) {
+    console.error('Failed to get albums list:', err);
+    res.status(500).json({ error: 'Failed to retrieve albums list' });
+  }
+});
+
+// In-memory state for bulk lyrics background fetcher
+let bulkLyricsProgress = {
+  running: false,
+  processed: 0,
+  total: 0,
+  updated: 0,
+  currentSong: ''
+};
+
+// GET lyrics for a specific song with auto online fetching & caching
+router.get('/songs/:id/lyrics', authenticateToken, async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const song = await dbGet('SELECT id, title, artist, album, lyrics FROM songs WHERE id = ?', [id]);
+    if (!song) {
+      return res.status(404).json({ error: 'Song not found' });
+    }
+
+    if (song.lyrics && song.lyrics.trim().length > 0) {
+      return res.json({ lyrics: song.lyrics });
+    }
+
+    // If lyrics not in DB, fetch from LRCLIB free online API (prefer syncedLyrics for timestamp matching)
+    let fetchedLyrics = null;
+    try {
+      const cleanTitle = song.title ? song.title.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim() : '';
+      const cleanArtist = song.artist && song.artist !== 'Unknown Artist' ? song.artist.trim() : '';
+      
+      const apiUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
+      const apiRes = await fetch(apiUrl);
+      
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        fetchedLyrics = data.syncedLyrics || data.plainLyrics || null;
+      }
+
+      // Fallback search if direct get returned no result
+      if (!fetchedLyrics) {
+        const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim())}`;
+        const searchRes = await fetch(searchUrl);
+        if (searchRes.ok) {
+          const searchData = await searchRes.json();
+          if (Array.isArray(searchData) && searchData.length > 0) {
+            const match = searchData[0];
+            fetchedLyrics = match.syncedLyrics || match.plainLyrics || null;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('LRCLIB lyrics fetch error:', e.message);
+    }
+
+    if (fetchedLyrics) {
+      // Save fetched lyrics in DB for instant future loading
+      await dbRun('UPDATE songs SET lyrics = ? WHERE id = ?', [fetchedLyrics, id]);
+      return res.json({ lyrics: fetchedLyrics });
+    }
+
+    return res.json({ lyrics: null });
+  } catch (err) {
+    console.error('Failed to get song lyrics:', err);
+    res.status(500).json({ error: 'Failed to retrieve song lyrics' });
+  }
+});
+
+// GET bulk lyrics status
+router.get('/lyrics/bulk-status', authenticateToken, (req, res) => {
+  res.json(bulkLyricsProgress);
+});
+
+// POST trigger bulk lyrics fetch for all songs lacking lyrics
+router.post('/lyrics/fetch-all', authenticateToken, async (req, res) => {
+  if (bulkLyricsProgress.running) {
+    return res.json({ message: 'Bulk lyrics fetch already in progress.', status: bulkLyricsProgress });
+  }
+
+  try {
+    const pendingSongs = await dbAll("SELECT id, title, artist, album FROM songs WHERE lyrics IS NULL OR lyrics = ''");
+    
+    if (pendingSongs.length === 0) {
+      return res.json({ message: 'All songs already have lyrics!', count: 0 });
+    }
+
+    bulkLyricsProgress = {
+      running: true,
+      processed: 0,
+      total: pendingSongs.length,
+      updated: 0,
+      currentSong: ''
+    };
+
+    // Run async background processing loop
+    (async () => {
+      for (const song of pendingSongs) {
+        if (!bulkLyricsProgress.running) break;
+
+        bulkLyricsProgress.currentSong = `${song.title} - ${song.artist}`;
+        const cleanTitle = song.title ? song.title.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim() : '';
+        const cleanArtist = song.artist && song.artist !== 'Unknown Artist' ? song.artist.trim() : '';
+
+        let fetchedLyrics = null;
+        try {
+          const apiUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
+          const apiRes = await fetch(apiUrl);
+          if (apiRes.ok) {
+            const data = await apiRes.json();
+            fetchedLyrics = data.syncedLyrics || data.plainLyrics || null;
+          }
+
+          if (!fetchedLyrics) {
+            const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim())}`;
+            const searchRes = await fetch(searchUrl);
+            if (searchRes.ok) {
+              const searchData = await searchRes.json();
+              if (Array.isArray(searchData) && searchData.length > 0) {
+                const match = searchData[0];
+                fetchedLyrics = match.syncedLyrics || match.plainLyrics || null;
+              }
+            }
+          }
+        } catch (err) {
+          // Ignore individual fetch errors and continue
+        }
+
+        if (fetchedLyrics) {
+          await dbRun('UPDATE songs SET lyrics = ? WHERE id = ?', [fetchedLyrics, song.id]);
+          bulkLyricsProgress.updated++;
+        }
+
+        bulkLyricsProgress.processed++;
+        // Small delay to respect rate limits
+        await new Promise(r => setTimeout(r, 150));
+      }
+
+      bulkLyricsProgress.running = false;
+      bulkLyricsProgress.currentSong = 'Completed';
+    })();
+
+    res.json({ message: `Started fetching lyrics for ${pendingSongs.length} songs in background.` });
+  } catch (err) {
+    console.error('Failed to trigger bulk lyrics fetch:', err);
+    res.status(500).json({ error: 'Failed to start bulk lyrics fetch: ' + err.message, stack: err.stack });
   }
 });
 

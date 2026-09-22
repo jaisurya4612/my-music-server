@@ -77,20 +77,40 @@ export const scanLibrary = async () => {
       const duration = metadata.format.duration || 0;
       const genre = metadata.common.genre && metadata.common.genre.length > 0 ? metadata.common.genre[0] : 'Unknown';
       
-      // Extract lyrics if available
+      // Check for .lrc file on disk
       let lyrics = null;
-      if (metadata.common.lyrics && metadata.common.lyrics.length > 0) {
-        lyrics = metadata.common.lyrics.join('\n');
-      } else if (metadata.native) {
-        // Sometimes lyrics are nested in format-specific tags
-        for (const format in metadata.native) {
-          const tags = metadata.native[format];
-          const lyricsTag = tags.find(t => t.id === 'USLT' || t.id === 'lyrics' || t.id === 'LYRICS');
-          if (lyricsTag) {
-            lyrics = lyricsTag.value.text || lyricsTag.value;
-            break;
+      const lrcPath = fullPath.replace(/\.[^/.]+$/, ".lrc");
+      if (fs.existsSync(lrcPath)) {
+        try {
+          lyrics = fs.readFileSync(lrcPath, 'utf8');
+        } catch (e) {}
+      }
+
+      // If still no lyrics, attempt quick online fetch from LRCLIB
+      if (!lyrics) {
+        try {
+          const cleanTitle = title ? title.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim() : '';
+          const cleanArtist = artist && artist !== 'Unknown Artist' ? artist.trim() : '';
+          // Try direct get first
+          const apiUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(cleanArtist)}`;
+          const apiRes = await fetch(apiUrl);
+          if (apiRes.ok) {
+            const data = await apiRes.json();
+            lyrics = data.syncedLyrics || data.plainLyrics || null;
           }
-        }
+          // Fallback to search if direct get returned nothing
+          if (!lyrics && cleanTitle) {
+            const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim())}`;
+            const searchRes = await fetch(searchUrl);
+            if (searchRes.ok) {
+              const searchData = await searchRes.json();
+              if (Array.isArray(searchData) && searchData.length > 0) {
+                const match = searchData[0];
+                lyrics = match.syncedLyrics || match.plainLyrics || null;
+              }
+            }
+          }
+        } catch (e) {}
       }
 
       // Handle Cover Art

@@ -78,7 +78,7 @@ const startDownload = (download) => {
   // Spawn spotdl CLI command. We target standard spotdl.
   // We pass url and download location. spotdl downloads into current directory.
   // Using shell: true handles command matching on Windows.
-  const child = spawn('spotdl', [download.url], {
+  const child = spawn('spotdl', ['--generate-lrc', download.url], {
     cwd: songsDir,
     shell: true
   });
